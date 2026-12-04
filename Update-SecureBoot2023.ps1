@@ -6,7 +6,8 @@
     the automated Secure Boot certificate update").
 
 .DESCRIPTION
-    Run it in three steps, as described in CHECKLIST.md:
+    Start it as: powershell -ExecutionPolicy Bypass -File .\Update-SecureBoot2023.ps1 -Step ...
+    (Windows blocks scripts by default.) Three steps, as in CHECKLIST.md:
 
       .\Update-SecureBoot2023.ps1 -Step Check     look only, change nothing
       .\Update-SecureBoot2023.ps1 -Step Backup    save PK, KEK, db, dbx; suspend BitLocker

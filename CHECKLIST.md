@@ -38,9 +38,13 @@ Time needed: about 15 minutes, three restarts.
 
    ```powershell
    cd C:\SecureBoot2023
-   Set-ExecutionPolicy -Scope Process Bypass
-   .\Update-SecureBoot2023.ps1 -Step Check
+   powershell -ExecutionPolicy Bypass -File .\Update-SecureBoot2023.ps1 -Step Check
    ```
+
+   (`-ExecutionPolicy Bypass` allows this one script for this one run;
+   without it Windows says *"running scripts is disabled on this system"*.
+   If it still says so, `Get-ExecutionPolicy -List` shows whether a policy
+   from an administrator enforces it.)
 
    It changes nothing. It lists the current keys and which 2023
    certificates are missing (expect at least the KEK 2023). **Take a photo
@@ -49,7 +53,7 @@ Time needed: about 15 minutes, three restarts.
 4. Back up the current keys (and suspend BitLocker when it asks):
 
    ```powershell
-   .\Update-SecureBoot2023.ps1 -Step Backup
+   powershell -ExecutionPolicy Bypass -File .\Update-SecureBoot2023.ps1 -Step Backup
    ```
 
    This creates `backup\` with PK, KEK, db, dbx. **Copy the `backup` folder
@@ -72,8 +76,7 @@ Time needed: about 15 minutes, three restarts.
 
    ```powershell
    cd C:\SecureBoot2023
-   Set-ExecutionPolicy -Scope Process Bypass
-   .\Update-SecureBoot2023.ps1 -Step Apply
+   powershell -ExecutionPolicy Bypass -File .\Update-SecureBoot2023.ps1 -Step Apply
    ```
 
    It writes db, dbx and KEK (each one read back and compared), then creates
@@ -90,7 +93,7 @@ Time needed: about 15 minutes, three restarts.
 11. Keep the supervisor password for now (on some Acer firmware, removing
     it also changes the Secure Boot settings); write it down somewhere safe.
 12. In Windows, PowerShell (admin): `Confirm-SecureBootUEFI` should say
-    **True**, and `.\Update-SecureBoot2023.ps1 -Step Check` should show the
+    **True**, and the `-Step Check` command from step 3 should show the
     2023 certificates as present.
 13. Windows' own Secure Boot servicing (it runs at startup and every 12
     hours) now finds the 2023 KEK and continues with its part (new boot

@@ -27,8 +27,9 @@ Run it from an administrator PowerShell window:
 powershell -ExecutionPolicy Bypass -File .\Update-SecureBoot2023.ps1 -Step Check
 ```
 
-Status: `-Step Check` has run on the AN515-54: KEK 2023 missing, db already
-has the 2023 certificates. Its platform key ("Acer Platform Key",
+Status: **works on the AN515-54.** Its platform key ("Acer Platform Key",
 thumbprint 57B2F689AAA05DDA5FDA8231800DA2FBC90F710C) did not sign any of
-Acer's published KEK updates, so the Setup Mode route is needed. The other
-steps have not been run yet.
+Acer's published KEK updates, so the Setup Mode route was used: Backup,
+"Erase all Secure Boot Settings", Apply (db, dbx and KEK written and
+verified, KEK 2023 added) and the owner platform key enrolled, after which
+the firmware left Setup Mode.

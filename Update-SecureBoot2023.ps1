@@ -7,9 +7,13 @@
 
 .DESCRIPTION
     Start it as: powershell -ExecutionPolicy Bypass -File .\Update-SecureBoot2023.ps1 -Step ...
-    (Windows blocks scripts by default.) Three steps, as in CHECKLIST.md:
+    (Windows blocks scripts by default.) Steps, as in CHECKLIST.md:
 
       .\Update-SecureBoot2023.ps1 -Step Check     look only, change nothing
+      .\Update-SecureBoot2023.ps1 -Step AcerKek   try Acer's own signed KEK update (only
+                                                  works if it was signed by this PC's
+                                                  platform key; otherwise the firmware
+                                                  refuses it and nothing changes)
       .\Update-SecureBoot2023.ps1 -Step Backup    save PK, KEK, db, dbx; suspend BitLocker
          (reboot, firmware setup: "Erase all Secure Boot Settings" -> Setup Mode)
       .\Update-SecureBoot2023.ps1 -Step Apply     write KEK, db, dbx back with the 2023
@@ -29,7 +33,7 @@
     script and checked against their known SHA-1 thumbprints before use.
 #>
 param(
-    [ValidateSet('Check', 'Backup', 'Apply')]
+    [ValidateSet('Check', 'AcerKek', 'Backup', 'Apply')]
     [string]$Step = 'Check',
     [string]$Folder = $PSScriptRoot,
     [switch]$Force
@@ -118,10 +122,12 @@ function New-CertSignatureList([byte[]]$Der, [Guid]$Owner) {
 
 function Show-Var([string]$Name, [byte[]]$Bytes) {
     if ($Bytes.Length -eq 0) { Say "  $Name : (empty)" 'Yellow'; return }
-    $entries = Read-SignatureLists $Bytes
+    $entries = @(Read-SignatureLists $Bytes)
     $hashes = @($entries | Where-Object { $_.Type -eq $EFI_CERT_SHA256 }).Count
     Say "  $Name : $($entries.Count) entries ($($Bytes.Length) bytes)"
-    foreach ($e in $entries | Where-Object { $_.Type -ne $EFI_CERT_SHA256 }) { Say "      $($e.Name)" }
+    foreach ($e in $entries | Where-Object { $_.Type -ne $EFI_CERT_SHA256 }) {
+        if ($Name.Trim() -eq 'PK' -and $e.Thumb) { Say "      $($e.Name)  [$($e.Thumb)]" } else { Say "      $($e.Name)" }
+    }
     if ($hashes) { Say "      + $hashes SHA-256 hashes" }
 }
 
@@ -159,6 +165,62 @@ function Get-Missing([byte[]]$Kek, [byte[]]$Db) {
         $missing += $c
     }
     return $missing
+}
+
+# ---- Acer's signed KEK updates (acer\*.bin, from microsoft/secureboot_objects) ----
+# Each file is an authenticated variable: EFI_TIME, WIN_CERTIFICATE_UEFI_GUID
+# with a PKCS#7 SignedData signed by an Acer platform key, then the new KEK entry.
+
+function Get-DerLength([byte[]]$Len) {          # length in DER form
+    $n = $Len.Length
+    if ($n -lt 0x80) { return ,([byte[]]@($n)) }
+    if ($n -lt 0x100) { return ,([byte[]]@(0x81, $n)) }
+    return ,([byte[]]@(0x82, ($n -shr 8), ($n -band 0xFF)))
+}
+
+function Add-ContentInfo([byte[]]$SignedData) {  # SEQUENCE { OID signedData, [0] SignedData }
+    $inner = [byte[]](@(0xA0) + (Get-DerLength $SignedData) + $SignedData)
+    $body = [byte[]](@(0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x02) + $inner)
+    return ,([byte[]](@(0x30) + (Get-DerLength $body) + $body))
+}
+
+function Read-SignedUpdate([string]$Path) {
+    $b = [System.IO.File]::ReadAllBytes($Path)
+    $year = [BitConverter]::ToUInt16($b, 0)
+    $ns = [BitConverter]::ToUInt32($b, 8)
+    $time = '{0:D4}-{1:D2}-{2:D2}T{3:D2}:{4:D2}:{5:D2}Z' -f $year, $b[2], $b[3], $b[4], $b[5], $b[6]
+    $dwLength = [BitConverter]::ToUInt32($b, 16)
+    $sd = [byte[]]$b[40..(16 + $dwLength - 1)]
+    $payload = [byte[]]$b[(16 + $dwLength)..($b.Length - 1)]
+    Add-Type -AssemblyName System.Security
+    $ci = Add-ContentInfo $sd
+    $cms = [System.Security.Cryptography.Pkcs.SignedCms]::new()
+    $cms.Decode($ci)
+    $signer = $cms.SignerInfos[0].Certificate
+    if ($null -eq $signer) { $signer = $cms.Certificates[0] }
+    return [pscustomobject]@{
+        File = Split-Path $Path -Leaf; Time = $time; TimeOk = ($ns -eq 0)
+        SignedData = $sd; ContentInfo = $ci; Payload = $payload; Signer = $signer
+    }
+}
+
+# Can this PC's platform key have signed it? (same certificate, same key,
+# or the platform key is the certificate that issued the signer's)
+function Test-PkMatch($Update, [byte[]]$Pk) {
+    $pkCerts = @(Read-SignatureLists $Pk | Where-Object { $_.Type -eq $EFI_CERT_X509 })
+    foreach ($e in $pkCerts) {
+        $c = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($e.Data)
+        if ($c.Thumbprint -eq $Update.Signer.Thumbprint) { return 'same certificate' }
+        if ($c.GetPublicKeyString() -eq $Update.Signer.GetPublicKeyString()) { return 'same key' }
+        if ($c.Subject -eq $Update.Signer.Issuer) { return 'issued by it' }
+    }
+    return $null
+}
+
+function Get-AcerUpdates {
+    $dir = Join-Path $Folder 'acer'
+    if (-not (Test-Path $dir)) { return @() }
+    return @(Get-ChildItem $dir -Filter '*.bin' | ForEach-Object { Read-SignedUpdate $_.FullName })
 }
 
 function Get-SetupMode {
@@ -199,13 +261,71 @@ function Step-Check {
         Say ("  {0,-4} {1,-45} {2}" -f $c.Var, ($c.Subject -replace ',.*$', ''), $state)
     }
     Say ""
+    Say "Acer's signed KEK updates (they work only with the platform key that signed them)" 'Cyan'
+    $match = $false
+    foreach ($u in (Get-AcerUpdates)) {
+        $m = if ($pk.Length) { Test-PkMatch $u $pk } else { $null }
+        if ($m) { $match = $true }
+        Say ("  {0}: signed by {1} [{2}] - {3}" -f $u.File, ($u.Signer.Subject -replace ',.*$', ''), $u.Signer.Thumbprint,
+            $(if ($m) { "MATCHES this PC's platform key ($m)" } else { 'not this PC''s platform key' }))
+    }
+    Say ""
     Show-BitLocker | Out-Null
     Say ""
+    $run = 'powershell -ExecutionPolicy Bypass -File .\Update-SecureBoot2023.ps1'
     if ($missing.Count -eq 0) {
         Say "Nothing to do: the 2023 certificates are already there." 'Green'
+    } elseif ($match) {
+        Say "Next: $run -Step AcerKek   (Acer's own update; no Setup Mode needed)" 'Green'
     } else {
-        Say "Next: .\Update-SecureBoot2023.ps1 -Step Backup" 'Green'
+        Say "Next: $run -Step Backup" 'Green'
     }
+}
+
+function Step-AcerKek {
+    if ((Get-SetupMode) -eq 1) { throw "The firmware is in Setup Mode; use -Step Apply instead." }
+    $kekThumb = ($Certs | Where-Object { $_.Var -eq 'KEK' }).Thumb
+    if ((Get-Thumbs (Get-VarBytes 'KEK')) -contains $kekThumb) { Say "The KEK 2023 certificate is already there." 'Green'; return }
+    $pk = Get-VarBytes 'PK'
+    $tried = 0
+    foreach ($u in (Get-AcerUpdates)) {
+        $m = Test-PkMatch $u $pk
+        if (-not $m -and -not $Force) { Say "  $($u.File): not signed by this PC's platform key, skipped (-Force tries it anyway)." 'DarkGray'; continue }
+        if (-not $u.TimeOk) { Say "  $($u.File): its time stamp cannot be passed to Set-SecureBootUEFI, skipped." 'Yellow'; continue }
+        $payload = Join-Path $env:TEMP 'acer_kek_payload.esl'
+        [System.IO.File]::WriteAllBytes($payload, $u.Payload)
+        foreach ($form in @(@{ N = 'SignedData'; B = $u.SignedData }, @{ N = 'ContentInfo'; B = $u.ContentInfo })) {
+            $sig = Join-Path $env:TEMP 'acer_kek_signature.p7'
+            [System.IO.File]::WriteAllBytes($sig, $form.B)
+            foreach ($append in $true, $false) {
+                $tried++
+                Say "  $($u.File): $($form.N), $(if ($append) { 'append' } else { 'replace' })..."
+                try {
+                    if ($append) {
+                        Set-SecureBootUEFI -Name KEK -ContentFilePath $payload -SignedFilePath $sig -Time $u.Time -AppendWrite | Out-Null
+                    } else {
+                        Set-SecureBootUEFI -Name KEK -ContentFilePath $payload -SignedFilePath $sig -Time $u.Time | Out-Null
+                    }
+                } catch { Say "    refused: $($_.Exception.Message)" 'DarkYellow' }
+                $now = Get-VarBytes 'KEK'
+                if ((Get-Thumbs $now) -contains $kekThumb) {
+                    Say ""
+                    Show-Var 'KEK' $now
+                    Say ""
+                    Say "Done: Acer's signed update added the KEK 2023 certificate. Nothing else changed." 'Green'
+                    Say "Windows' Secure Boot servicing continues from here by itself (restart once or twice)." 'Green'
+                    return
+                }
+            }
+        }
+    }
+    Say ""
+    if ($tried -eq 0) {
+        Say "None of Acer's signed updates was made with this PC's platform key." 'Yellow'
+    } else {
+        Say "The firmware refused Acer's update (it checks the signature against its platform key); nothing changed." 'Yellow'
+    }
+    Say "Use the Setup Mode route instead: CHECKLIST.md, Part 1 step 4 onwards." 'Yellow'
 }
 
 function Step-Backup {
@@ -424,6 +544,7 @@ function Step-Apply {
 
 switch ($Step) {
     'Check'  { Step-Check }
+    'AcerKek' { Step-AcerKek }
     'Backup' { Step-Backup }
     'Apply'  { Step-Apply }
 }

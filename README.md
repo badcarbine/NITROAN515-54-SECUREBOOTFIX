@@ -14,9 +14,18 @@ Secure Boot to Factory Settings* undoes it.
 
 - `Update-SecureBoot2023.ps1` - the script (`-Step Check`, `Backup`, `Apply`)
 - `CHECKLIST.md` - step by step, including the firmware setup screens
+- `acer/` - Acer's platform-key-signed KEK updates from the same repository;
+  `-Step Check` tells whether one was signed by this PC's platform key, and
+  `-Step AcerKek` applies it (no Setup Mode needed)
 - `certs/` - Microsoft's certificates from
   [microsoft/secureboot_objects](https://github.com/microsoft/secureboot_objects)
   (see the license file there); the script checks their SHA-1 thumbprints
 
-Status: not yet run on the hardware. Start with `-Step Check`, which only
-reads.
+Run it from an administrator PowerShell window:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\Update-SecureBoot2023.ps1 -Step Check
+```
+
+Status: `-Step Check` has run on the AN515-54 (KEK 2023 missing, db already
+has the 2023 certificates); the other steps have not been run yet.

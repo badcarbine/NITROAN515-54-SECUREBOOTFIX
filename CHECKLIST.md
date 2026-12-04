@@ -50,6 +50,19 @@ Time needed: about 15 minutes, three restarts.
    certificates are missing (expect at least the KEK 2023). **Take a photo
    or screenshot of this output.**
 
+   **Shortcut:** Acer has given Microsoft signed KEK updates for some of its
+   platform keys (copies in `acer\`). Check compares them with this PC's
+   platform key. If one **MATCHES**, run
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\Update-SecureBoot2023.ps1 -Step AcerKek
+   ```
+
+   That is Acer's own update: no Setup Mode, no new platform key, nothing
+   else changes. If the firmware refuses it, nothing changes either. When it
+   says *Done*, you are finished - skip the rest of this checklist.
+   Otherwise continue with step 4.
+
 4. Back up the current keys (and suspend BitLocker when it asks):
 
    ```powershell

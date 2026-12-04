@@ -126,6 +126,13 @@ Time needed: about 15 minutes, three restarts.
   firmware keeps refusing writes it doesn't like. Send a photo of the
   message. To go back: firmware setup, *Restore Secure Boot to Factory
   Settings*.
+- **Apply stopped after "KEK written and verified"** without trying the
+  platform key: run only that part again (it reuses the key it made):
+
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File .\Update-SecureBoot2023.ps1 -Step PK
+  ```
+
 - **If the platform key is refused** (all three attempts): db, dbx and KEK
   are already updated, but without a platform key the PC stays in Setup
   Mode (boots fine, Secure Boot not enforced). Either:

@@ -18,6 +18,7 @@
          (reboot, firmware setup: "Erase all Secure Boot Settings" -> Setup Mode)
       .\Update-SecureBoot2023.ps1 -Step Apply     write KEK, db, dbx back with the 2023
                                                   certificates added, then enroll a PK
+      .\Update-SecureBoot2023.ps1 -Step PK        only enroll the PK (if Apply stopped there)
 
     Nothing already trusted is removed: the 2011 certificates, Acer's own keys,
     any "trusted file" hashes added in the firmware setup and the revocation
@@ -33,7 +34,7 @@
     script and checked against their known SHA-1 thumbprints before use.
 #>
 param(
-    [ValidateSet('Check', 'AcerKek', 'Backup', 'Apply')]
+    [ValidateSet('Check', 'AcerKek', 'Backup', 'Apply', 'PK')]
     [string]$Step = 'Check',
     [string]$Folder = $PSScriptRoot,
     [switch]$Force
@@ -384,7 +385,7 @@ function Get-InnerSignedData([byte[]]$Der) {
         if ($l -lt 0x80) { return @(2, $l) }
         $n = $l -band 0x7F; $v = 0
         for ($k = 0; $k -lt $n; $k++) { $v = ($v -shl 8) -bor $b[$i + 2 + $k] }
-        return @(2 + $n, $v)
+        return @((2 + $n), $v)
     }
     $outer = Read-Len $Der 0
     $p = $outer[0]
@@ -399,16 +400,30 @@ function Get-InnerSignedData([byte[]]$Der) {
 function Enroll-OwnerPK {
     Say ""
     Say "Platform key" 'Cyan'
-    $cert = New-SelfSignedCertificate -Subject "CN=$env:COMPUTERNAME Secure Boot Platform Key (owner)" `
-        -CertStoreLocation 'Cert:\CurrentUser\My' -Type Custom -KeyUsage DigitalSignature `
-        -KeyAlgorithm RSA -KeyLength 2048 -HashAlgorithm SHA256 `
-        -KeyExportPolicy Exportable -KeySpec Signature -NotAfter (Get-Date).AddYears(30) `
-        -Provider 'Microsoft Enhanced RSA and AES Cryptographic Provider'
+    $subject = "CN=$env:COMPUTERNAME Secure Boot Platform Key (owner)"
+    # A key made by an earlier run is used again rather than making another
+    $cert = Get-ChildItem 'Cert:\CurrentUser\My' | Where-Object { $_.Subject -eq $subject -and $_.HasPrivateKey } |
+        Sort-Object NotBefore -Descending | Select-Object -First 1
+    $new = $false
+    if ($cert) {
+        Say "  Using the platform key made earlier: thumbprint $($cert.Thumbprint)"
+    } else {
+        $cert = New-SelfSignedCertificate -Subject $subject `
+            -CertStoreLocation 'Cert:\CurrentUser\My' -Type Custom -KeyUsage DigitalSignature `
+            -KeyAlgorithm RSA -KeyLength 2048 -HashAlgorithm SHA256 `
+            -KeyExportPolicy Exportable -KeySpec Signature -NotAfter (Get-Date).AddYears(30) `
+            -Provider 'Microsoft Enhanced RSA and AES Cryptographic Provider'
+        Say "  New platform key: $($cert.Subject), thumbprint $($cert.Thumbprint)"
+        $new = $true
+    }
     $cer = Join-Path $BackupDir 'OwnerPK.cer'
     [System.IO.File]::WriteAllBytes($cer, $cert.RawData)
-    Say "  New platform key: $($cert.Subject), thumbprint $($cert.Thumbprint)"
-    $pw = Read-Host "  Password to also save it as backup\OwnerPK.pfx (empty = only in your certificate store)" -AsSecureString
-    if ($pw.Length -gt 0) {
+    $pfx = Join-Path $BackupDir 'OwnerPK.pfx'
+    $pw = $null
+    if ($new -or -not (Test-Path $pfx)) {
+        $pw = Read-Host "  Password to also save it as backup\OwnerPK.pfx (empty = only in your certificate store)" -AsSecureString
+    }
+    if ($pw -and $pw.Length -gt 0) {
         Export-PfxCertificate -Cert $cert -FilePath (Join-Path $BackupDir 'OwnerPK.pfx') -Password $pw | Out-Null
         Say "  Saved OwnerPK.pfx (keep it safe; it controls this PC's Secure Boot keys)."
     }
@@ -497,6 +512,27 @@ function Enroll-OwnerPK {
     return $false
 }
 
+# Only the platform key (after Apply wrote db, dbx and KEK)
+function Step-PK {
+    if ((Get-SetupMode) -ne 1) { throw "The firmware is not in Setup Mode: a platform key is already enrolled." }
+    $kekThumb = ($Certs | Where-Object { $_.Var -eq 'KEK' }).Thumb
+    if (-not ((Get-Thumbs (Get-VarBytes 'KEK')) -contains $kekThumb)) {
+        throw "The KEK 2023 certificate is not in KEK yet: run -Step Apply."
+    }
+    New-Item -ItemType Directory -Force -Path $BackupDir | Out-Null
+    if (Enroll-OwnerPK) {
+        Say ""
+        Show-Var 'PK ' (Get-VarBytes 'PK')
+        Show-Var 'KEK' (Get-VarBytes 'KEK')
+        Say ""
+        Say "Done. Restart, check in the firmware setup that Secure Boot is Enabled (CHECKLIST.md part 4)." 'Green'
+    } else {
+        Say ""
+        Say "The firmware refused all forms of the platform key; still in Setup Mode." 'Yellow'
+        Say "See CHECKLIST.md, 'If the platform key is refused'." 'Yellow'
+    }
+}
+
 function Step-Apply {
     $sm = Get-SetupMode
     if ($sm -ne 1) {
@@ -547,4 +583,5 @@ switch ($Step) {
     'AcerKek' { Step-AcerKek }
     'Backup' { Step-Backup }
     'Apply'  { Step-Apply }
+    'PK'     { Step-PK }
 }
